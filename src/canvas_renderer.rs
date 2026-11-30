@@ -1301,7 +1301,7 @@ pub fn draw_gate_on_canvas(
                         let y1 = y0 + ph.max(1.0);
                         let mut px = 0usize;
                         while px < res_w {
-                            let val = cpu.bus.peek8(row_addr.wrapping_add(px as u32));
+                            let val = cpu.bus.peek_vram8(row_addr.wrapping_add(px as u32));
                             if val == 0 {
                                 px += 1;
                                 continue;
@@ -1310,7 +1310,7 @@ pub fn draw_gate_on_canvas(
                             let start_x = px;
                             px += 1;
                             while px < res_w {
-                                let next_val = cpu.bus.peek8(row_addr.wrapping_add(px as u32));
+                                let next_val = cpu.bus.peek_vram8(row_addr.wrapping_add(px as u32));
                                 if next_val == 0 || disp.palette.pixel_color(next_val) != col {
                                     break;
                                 }
@@ -1350,6 +1350,8 @@ pub fn draw_gate_on_canvas(
             let clk_txt = if cpu.use_internal_clock {
                 if cpu.clock_hz >= 1_000_000 {
                     format!("{:.1}MHz", cpu.clock_hz as f32 / 1_000_000.0)
+                } else if cpu.clock_hz < 10_000 || cpu.clock_hz % 1_000 != 0 {
+                    format!("{:.1}kHz", cpu.clock_hz as f32 / 1_000.0)
                 } else {
                     format!("{}kHz", cpu.clock_hz / 1_000)
                 }

@@ -2,6 +2,20 @@
 
 All notable changes to **LogicCraft CAD** are documented in this file.
 
+## [1.2.1] - 2026-11-30
+
+### Fixed
+- **Processor Internal Clock Slider Scaling (`src/cpu/mod.rs`, `src/cpu/bus.rs`, `src/canvas_renderer.rs`, `src/ui_dialogs.rs`)**:
+  - Removed the per-UI-frame VSYNC early-exit cap in `CpuComponent::tick_frame` and paced `MMIO_VSYNC` polling by CPU cycles so adjusting the internal clock slider (`1 kHz` to `1 MHz`) smoothly scales both CPU instruction execution rate and Pong game speed.
+- **External Clock (`CIRCUIT PIN`) & Double-Buffered VRAM Display Latch (`src/cpu/mod.rs`, `src/cpu/bus.rs`, `src/simulator.rs`, `src/main.rs`)**:
+  - Added double-buffered VRAM display latching (`vram_latch`) between `MMIO_VRAM_CLEAR` (`0xF030`) and `MMIO_VSYNC` (`0xF016`) so mid-frame clears never blank or flicker the monitors at slow or external clock speeds.
+  - Added `CpuComponent::external_clock_step` so each rising edge (`0 → 1`) on the external `CLK` pin advances a full VSYNC frame slice for frame-synced programs like `pong.asm`, and set the Pong demo `BB_CLOCK` default `HALF_CYCLE` to `1`.
+- **Anchored Minimap & Inspector Scroll Layout (`src/ui_panels.rs`)**:
+  - Wrapped the Inspector panel content in a fixed-height vertical `ScrollArea` (`inspector_scroll`) and collapsed the Pinout reference section by default so the Circuit Minimap remains permanently anchored at the bottom of the left sidebar.
+  - Removed the Inspector tips (`inspector_tip`, `inspector_group_hint`, and `inspector_wire_hint`).
+
+---
+
 ## [1.2.0] - 2026-11-19
 
 ### Added

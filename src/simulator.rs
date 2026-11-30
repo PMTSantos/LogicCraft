@@ -664,6 +664,8 @@ impl CircuitSimulator {
             self.pages.push(CircuitPage::new("Page 3 - CPU Pong Arcade"));
         }
         self.populate_pong_page(lib, 2);
+        self.cpu.load_pong_demo();
+        self.cpu.running = true;
 
         // Configure Oscilloscope Channels
         self.oscope_channels = vec![
@@ -741,6 +743,9 @@ impl CircuitSimulator {
 
         let kb_id = add_gate(self, page_idx, "KEYBOARD_COMPONENT", [-25.0, 5.5]);
         let clk_id = add_gate(self, page_idx, "BB_CLOCK", [-25.0, -4.5]);
+        if let Some(g) = self.pages[page_idx].gates.iter_mut().find(|g| g.id == clk_id) {
+            g.lparams.insert("HALF_CYCLE".into(), "1".into());
+        }
         let rst_sw = add_gate(self, page_idx, "AA_TOGGLE", [-25.0, -9.0]);
         let cpu_id = add_gate(self, page_idx, "CPU_COMPONENT", [-10.0, 2.0]);
 
@@ -2175,8 +2180,10 @@ fn evaluate_gate(
         }
         "CPU" => {
             let rst = in_bit(g, "RST", false) == LogicState::One;
+            let clk = in_bit(g, "CLK", false);
             if rst {
                 cpu.reset();
+                g.prev_clock = clk;
             } else {
                 // Capture GPIO inputs IN_0..IN_3 into MMIO_GPIO_IN (0xF023)
                 let mut gpio_in = 0u8;
@@ -2188,9 +2195,8 @@ fn evaluate_gate(
                 cpu.bus.data[crate::cpu::bus::MMIO_GPIO_IN as usize] = gpio_in;
 
                 // If running attached to external circuit clock, step on rising CLK edge
-                let clk = in_bit(g, "CLK", false);
                 if !cpu.use_internal_clock && cpu.running && g.prev_clock == LogicState::Zero && clk == LogicState::One {
-                    cpu.single_step();
+                    cpu.external_clock_step();
                 }
                 g.prev_clock = clk;
             }
@@ -2245,6 +2251,7 @@ fn evaluate_gate(
                 let end = (start + res_w * res_h).min(crate::cpu::bus::MEM_SIZE);
                 if start < end {
                     cpu.bus.data[start..end].fill(0);
+                    cpu.bus.vram_latch[start..end].fill(0);
                 }
             }
             let clk = in_bit(g, "CLK", false);

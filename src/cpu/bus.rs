@@ -173,6 +173,9 @@ impl KeyboardState {
 #[derive(Debug, Clone)]
 pub struct MemoryBus {
     pub data: Vec<u8>,
+    /// Double-buffered VRAM display snapshot so mid-frame clears (`MMIO_VRAM_CLEAR`) never cause display flicker.
+    pub vram_latch: Vec<u8>,
+    pub vram_frame_drawing: bool,
     pub keys: KeyboardState,
     pub rng_state: u32,
     pub tick_counter: u32,
@@ -193,6 +196,8 @@ impl MemoryBus {
     pub fn new() -> Self {
         Self {
             data: vec![0u8; MEM_SIZE],
+            vram_latch: vec![0u8; MEM_SIZE],
+            vram_frame_drawing: false,
             keys: KeyboardState::default(),
             rng_state: 0xACE1_1337,
             tick_counter: 0,
@@ -209,6 +214,8 @@ impl MemoryBus {
         for b in &mut self.data[RAM_BASE as usize..MEM_SIZE] {
             *b = 0;
         }
+        self.vram_latch[RAM_BASE as usize..MEM_SIZE].fill(0);
+        self.vram_frame_drawing = false;
         self.rng_state = 0xACE1_1337;
         self.tick_counter = 0;
         self.vsync_ready = true;
@@ -221,7 +228,25 @@ impl MemoryBus {
 
     pub fn clear_all(&mut self) {
         self.data.fill(0);
+        self.vram_latch.fill(0);
+        self.vram_frame_drawing = false;
         self.reset();
+    }
+
+    pub fn commit_vram_latch(&mut self) {
+        let start = VRAM_BASE as usize;
+        let end = (VRAM_END as usize + 1).min(MEM_SIZE);
+        self.vram_latch[start..end].copy_from_slice(&self.data[start..end]);
+        self.vram_frame_drawing = false;
+    }
+
+    pub fn peek_vram8(&self, addr: u32) -> u8 {
+        let a = (addr & 0xFFFF) as usize;
+        if self.vram_frame_drawing {
+            self.vram_latch[a]
+        } else {
+            self.data[a]
+        }
     }
 
     pub fn load_program(&mut self, bytes: &[u8]) {
@@ -298,11 +323,17 @@ impl MemoryBus {
                 r
             }
             MMIO_VSYNC => {
+                self.commit_vram_latch();
                 self.vsync_poll_count = self.vsync_poll_count.wrapping_add(1);
-                // If polled in a headless test loop without UI frames, auto-release after 64 polls
-                if self.vsync_ready || self.vsync_poll_count >= 64 {
+                // Auto-release after 900 polls (~1800 wait cycles + ~600 render cycles = ~2400 cycles/frame)
+                // so CPU clock frequency slider (1 kHz .. 1 MHz) smoothly scales game & instruction speed.
+                if self.vsync_ready || self.vsync_poll_count >= 900 {
                     self.vsync_ready = false;
                     self.vsync_poll_count = 0;
+                    self.tick_counter = self.tick_counter.wrapping_add(1);
+                    let bytes = self.tick_counter.to_le_bytes();
+                    let base = MMIO_TICK_LO as usize;
+                    self.data[base..base + 4].copy_from_slice(&bytes);
                     1
                 } else {
                     0
@@ -361,10 +392,17 @@ impl MemoryBus {
                 self.data[a as usize] = val;
                 let start = VRAM_BASE as usize;
                 let end = (VRAM_BASE as usize + 0x2000).min(MEM_SIZE);
+                if !self.vram_frame_drawing {
+                    self.vram_latch[start..end].copy_from_slice(&self.data[start..end]);
+                    self.vram_frame_drawing = true;
+                }
                 self.data[start..end].fill(val);
             }
             _ => {
                 self.data[a as usize] = val;
+                if !self.vram_frame_drawing && (VRAM_BASE..=VRAM_END).contains(&a) {
+                    self.vram_latch[a as usize] = val;
+                }
             }
         }
     }

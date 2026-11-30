@@ -447,15 +447,7 @@ impl CpuComponent {
         };
         let _ = comp.assemble_and_load();
         // Run initial boot steps so the initial Pong court/paddles/ball are visible on the screen immediately
-        comp.bus.notify_frame_tick();
-        for _ in 0..2500 {
-            if !comp.core.step(&mut comp.bus) {
-                break;
-            }
-            if comp.bus.last_bus_addr == bus::MMIO_VSYNC {
-                break;
-            }
-        }
+        comp.run_until_vsync_frame();
         comp
     }
 
@@ -463,19 +455,65 @@ impl CpuComponent {
         self.core.arch()
     }
 
-    pub fn load_pong_demo(&mut self) {
-        self.core = Box::new(Rv32iCore::new());
-        self.source_code = BUILTIN_PONG_ASM.to_string();
-        let _ = self.assemble_and_load();
-        self.bus.notify_frame_tick();
-        for _ in 0..2500 {
-            if !self.core.step(&mut self.bus) {
-                break;
+    /// Returns `true` if the loaded assembly program uses a frame-synced `MMIO_VSYNC` (`0xF016`) loop.
+    pub fn uses_vsync_frame_loop(&self) -> bool {
+        if let Some(ref prog) = self.last_assembled {
+            if prog.labels.contains_key("wait_vsync") || prog.labels.contains_key("vsync") {
+                return true;
             }
-            if self.bus.last_bus_addr == bus::MMIO_VSYNC {
+        }
+        self.source_code.contains("wait_vsync")
+            || self.source_code.contains("MMIO_VSYNC")
+            || self.source_code.contains("0xF016")
+            || self.source_code.contains("0x16(")
+    }
+
+    /// Advances the CPU through one full VSYNC-delimited frame (up to 2500 instructions) and commits VRAM.
+    pub fn run_until_vsync_frame(&mut self) -> bool {
+        self.bus.update_keys(self.keyboard.effective_state());
+        self.bus.notify_frame_tick();
+        let mut last_write_addr = self.bus.last_bus_addr;
+        let mut last_write_data = self.bus.last_bus_data;
+        let mut had_write = false;
+
+        for step_idx in 0..2500 {
+            // If PC was already sitting at `wait_vsync` from the previous frame, allow it to exit
+            // `wait_vsync` on the first few instructions and then stop at the end of the newly rendered frame.
+            if step_idx <= 4 {
+                self.bus.vsync_ready = true;
+            }
+            if !self.core.step(&mut self.bus) {
+                self.bus.commit_vram_latch();
+                self.running = false;
+                return false;
+            }
+            if self.bus.last_bus_write {
+                last_write_addr = self.bus.last_bus_addr;
+                last_write_data = self.bus.last_bus_data;
+                had_write = true;
+            }
+            if step_idx > 16 && self.bus.last_bus_addr == bus::MMIO_VSYNC {
                 break;
             }
         }
+        self.bus.commit_vram_latch();
+        if had_write {
+            self.bus.last_bus_addr = last_write_addr;
+            self.bus.last_bus_data = last_write_data;
+            self.bus.last_bus_write = true;
+        }
+        true
+    }
+
+    pub fn load_pong_demo(&mut self) {
+        self.core = Box::new(Rv32iCore::new());
+        self.use_internal_clock = true;
+        self.clock_hz = 150_000;
+        self.running = true;
+        self.cycle_accumulator = 0.0;
+        self.source_code = BUILTIN_PONG_ASM.to_string();
+        let _ = self.assemble_and_load();
+        self.run_until_vsync_frame();
     }
 
     pub fn set_arch(&mut self, arch: CpuArch) {
@@ -488,6 +526,17 @@ impl CpuComponent {
             CpuArch::Min8 => Box::new(Min8Core::new()),
         };
         let _ = self.assemble_and_load();
+        if self.uses_vsync_frame_loop() {
+            self.run_until_vsync_frame();
+        }
+    }
+
+    pub fn set_clock_hz(&mut self, hz: u32) {
+        let clamped = hz.clamp(1_000, 1_000_000);
+        if self.clock_hz != clamped {
+            self.clock_hz = clamped;
+            self.cycle_accumulator = 0.0;
+        }
     }
 
     pub fn assemble_and_load(&mut self) -> Result<usize, Vec<AssemblyError>> {
@@ -532,7 +581,18 @@ impl CpuComponent {
     pub fn single_step(&mut self) -> bool {
         self.bus.update_keys(self.keyboard.effective_state());
         self.bus.vsync_ready = true;
-        self.core.step(&mut self.bus)
+        let ok = self.core.step(&mut self.bus);
+        self.bus.commit_vram_latch();
+        ok
+    }
+
+    /// Triggered on each rising edge (`0 -> 1`) of the external `CLK` pin when in `CIRCUIT PIN` mode.
+    pub fn external_clock_step(&mut self) -> bool {
+        if self.uses_vsync_frame_loop() {
+            self.run_until_vsync_frame()
+        } else {
+            self.single_step()
+        }
     }
 
     /// Advances the CPU by a time slice `dt_secs` without blocking the UI thread FPS.
@@ -542,26 +602,21 @@ impl CpuComponent {
             return;
         }
         let clamped_dt = dt_secs.clamp(0.001, 0.05);
-        self.bus.notify_frame_tick();
 
         let hz = (self.clock_hz.clamp(1_000, 1_000_000)) as f64;
         self.cycle_accumulator += hz * clamped_dt;
-        let steps_to_run = (self.cycle_accumulator as usize).min(25_000);
-        self.cycle_accumulator -= steps_to_run as f64;
+        let steps_to_run = (self.cycle_accumulator as usize).min(50_000);
+        self.cycle_accumulator = (self.cycle_accumulator - steps_to_run as f64).min(50_000.0);
 
-        let mut vsync_waits = 0u32;
+        // In internal clock mode, pace MMIO_VSYNC by CPU poll cycles so changing `clock_hz`
+        // (1 kHz .. 1 MHz) directly scales both CPU instruction rate and game/program speed.
+        self.bus.vsync_ready = false;
+
         for _ in 0..steps_to_run {
             if !self.core.step(&mut self.bus) {
+                self.bus.commit_vram_latch();
                 self.running = false;
                 break;
-            }
-            // If CPU is spinning on MMIO_VSYNC after completing its frame render, yield early
-            // so high clock speeds (e.g. 1 MHz) never waste CPU time or cause UI lag!
-            if !self.bus.vsync_ready && self.bus.last_bus_addr == bus::MMIO_VSYNC {
-                vsync_waits += 1;
-                if vsync_waits > 8 {
-                    break;
-                }
             }
         }
     }
@@ -768,5 +823,51 @@ mod tests {
 
         assert_eq!(sim.cpu.bus.peek8(MMIO_KEY_ASCII as u32), b'K');
         assert_eq!(sim.cpu.bus.peek8(MMIO_KEY_LAST as u32), b'K');
+    }
+
+    #[test]
+    fn test_cpu_internal_clock_scaling_and_external_clock_pong() {
+        // 1. Internal clock slider scaling: higher clock_hz must run proportionally more cycles and frames
+        let mut cpu_slow = CpuComponent::new();
+        cpu_slow.set_clock_hz(10_000);
+        let c0_slow = cpu_slow.core.get_state().cycles;
+        for _ in 0..10 {
+            cpu_slow.tick_frame(0.016);
+        }
+        let delta_slow = cpu_slow.core.get_state().cycles - c0_slow;
+
+        let mut cpu_fast = CpuComponent::new();
+        cpu_fast.set_clock_hz(500_000);
+        let c0_fast = cpu_fast.core.get_state().cycles;
+        for _ in 0..10 {
+            cpu_fast.tick_frame(0.016);
+        }
+        let delta_fast = cpu_fast.core.get_state().cycles - c0_fast;
+        assert!(
+            delta_fast > delta_slow * 20,
+            "Expected 500 kHz internal clock ({delta_fast} cycles) to execute >20x more cycles than 10 kHz ({delta_slow} cycles)"
+        );
+
+        // 2. External clock mode in Pong demo circuit: each rising edge of BB_CLOCK advances Pong cleanly
+        let lib = crate::library::GateLibrary::new();
+        let mut sim = crate::simulator::CircuitSimulator::new(&lib);
+        sim.populate_pong_demo_standalone(&lib);
+        sim.cpu.use_internal_clock = false;
+
+        let initial_cycles = sim.cpu.core.get_state().cycles;
+        for _ in 0..6 {
+            sim.step(&lib);
+        }
+        assert!(
+            sim.cpu.core.get_state().cycles > initial_cycles + 500,
+            "External clock in Pong demo should advance full frame ticks on CLK rising edges"
+        );
+        let lit_vram = (0x8000..0x8800u32)
+            .filter(|&addr| sim.cpu.bus.peek_vram8(addr) != 0)
+            .count();
+        assert!(
+            lit_vram > 100,
+            "Latched display VRAM should remain rendered without blanking in external clock mode (got {lit_vram} lit pixels)"
+        );
     }
 }

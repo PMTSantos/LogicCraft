@@ -1526,6 +1526,13 @@ impl LogicCraftApp {
                         });
                     if selected_arch != cur_arch {
                         self.sim.cpu.set_arch(selected_arch);
+                        for page in &mut self.sim.pages {
+                            for g in &mut page.gates {
+                                if g.type_name == "CPU_COMPONENT" {
+                                    g.lparams.insert("CPU_ARCH".into(), selected_arch.code_str().into());
+                                }
+                            }
+                        }
                     }
 
                     crate::theme::group_separator(ui);
@@ -1576,15 +1583,36 @@ impl LogicCraftApp {
                     .clicked()
                     {
                         self.sim.cpu.use_internal_clock = !self.sim.cpu.use_internal_clock;
+                        let mode_str = if self.sim.cpu.use_internal_clock { "INTERNAL" } else { "CIRCUIT" };
+                        for page in &mut self.sim.pages {
+                            for g in &mut page.gates {
+                                if g.type_name == "CPU_COMPONENT" {
+                                    g.lparams.insert("CLOCK_MODE".into(), mode_str.into());
+                                }
+                            }
+                        }
                     }
 
                     if is_internal_clk {
-                        ui.add(
-                            egui::Slider::new(&mut self.sim.cpu.clock_hz, 1_000..=1_000_000)
-                                .logarithmic(true)
-                                .suffix(" Hz"),
-                        )
-                        .on_hover_text("Real-time CPU Clock Speed (1 kHz to 1 MHz)");
+                        let mut hz = self.sim.cpu.clock_hz;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut hz, 1_000..=1_000_000)
+                                    .logarithmic(true)
+                                    .suffix(" Hz"),
+                            )
+                            .on_hover_text("Real-time CPU Clock Speed (1 kHz to 1 MHz)")
+                            .changed()
+                        {
+                            self.sim.cpu.set_clock_hz(hz);
+                            for page in &mut self.sim.pages {
+                                for g in &mut page.gates {
+                                    if g.type_name == "CPU_COMPONENT" {
+                                        g.lparams.insert("CLOCK_HZ".into(), hz.to_string());
+                                    }
+                                }
+                            }
+                        }
                     }
                 });
 

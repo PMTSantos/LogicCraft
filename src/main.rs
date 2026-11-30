@@ -1227,18 +1227,34 @@ impl eframe::App for LogicCraftApp {
 
         // Advance high-speed internal CPU execution without blocking UI frame rate
         let dt_secs = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
-        self.sim.cpu.tick_frame(f64::from(dt_secs));
+        if self.sim.running || self.show_cpu_studio {
+            self.sim.cpu.tick_frame(f64::from(dt_secs));
+        } else {
+            self.sim
+                .cpu
+                .bus
+                .update_keys(self.sim.cpu.keyboard.effective_state());
+        }
 
         // Advance simulation on timer or during screenshot warmup frames
         if self.sim.running {
-            let interval = Duration::from_millis(self.sim.time_step_ms as u64);
+            let interval = Duration::from_millis(self.sim.time_step_ms.max(1) as u64);
             if self.screenshot_target.is_some() {
                 if self.frame_count % 3 == 0 {
                     self.sim.step(&self.lib);
                 }
-            } else if self.last_sim_tick.elapsed() >= interval {
-                self.sim.step(&self.lib);
-                self.last_sim_tick = Instant::now();
+            } else {
+                let elapsed = self.last_sim_tick.elapsed();
+                if elapsed >= interval {
+                    let steps = (elapsed.as_millis() / interval.as_millis().max(1)).clamp(1, 16) as usize;
+                    for _ in 0..steps {
+                        self.sim.step(&self.lib);
+                        if !self.sim.running {
+                            break;
+                        }
+                    }
+                    self.last_sim_tick = Instant::now();
+                }
             }
         }
 
@@ -1303,12 +1319,15 @@ impl eframe::App for LogicCraftApp {
                 std::process::exit(0);
             }
             ctx.request_repaint();
+        } else if self.sim.running {
+            let refresh_ms = if self.sim.cpu.running {
+                self.sim.time_step_ms.min(16)
+            } else {
+                self.sim.time_step_ms.min(DEFAULT_REFRESH_RATE_MS)
+            };
+            ctx.request_repaint_after(Duration::from_millis(refresh_ms.max(1) as u64));
         } else if self.sim.cpu.running {
             ctx.request_repaint_after(Duration::from_millis(16));
-        } else if self.sim.running {
-            ctx.request_repaint_after(Duration::from_millis(
-                self.sim.time_step_ms.min(DEFAULT_REFRESH_RATE_MS) as u64,
-            ));
         }
     }
 }

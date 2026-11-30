@@ -1373,39 +1373,40 @@ impl LogicCraftApp {
         let p = crate::theme::palette(self.dark_mode);
         crate::theme::section_header(ui, "INSPECTOR", p.orange);
 
-        let page_idx = self.sim.current_page;
-        let selected_count = self.sim.pages[page_idx]
-            .gates
-            .iter()
-            .filter(|g| g.selected)
-            .count();
-        let selected_gate_info = self.sim.pages[page_idx]
-            .gates
-            .iter()
-            .find(|g| g.selected)
-            .cloned();
+        let inspector_body_h = (ui.available_height() - MINIMAP_HEIGHT - 36.0).max(60.0);
+        egui::ScrollArea::vertical()
+            .id_source("inspector_scroll")
+            .auto_shrink([false, false])
+            .max_height(inspector_body_h)
+            .show(ui, |ui| {
+                let page_idx = self.sim.current_page;
+                let selected_count = self.sim.pages[page_idx]
+                    .gates
+                    .iter()
+                    .filter(|g| g.selected)
+                    .count();
+                let selected_gate_info = self.sim.pages[page_idx]
+                    .gates
+                    .iter()
+                    .find(|g| g.selected)
+                    .cloned();
 
-        if selected_count > 1 {
-            crate::theme::status_pill(
-                ui,
-                &format!("GROUP // {selected_count} COMPONENTS"),
-                p.cyan,
-            );
-            ui.label(
-                RichText::new(tr.inspector_group_hint)
-                    .font(FontId::new(10.0, FontFamily::Monospace))
-                    .color(p.text_muted),
-            );
-            ui.horizontal(|ui| {
-                if crate::theme::tool_button(ui, tr.inspector_rotate_group, false, p.cyan).clicked() {
-                    self.rotate_selected(90.0);
+                if selected_count > 1 {
+                    crate::theme::status_pill(
+                        ui,
+                        &format!("GROUP // {selected_count} COMPONENTS"),
+                        p.cyan,
+                    );
+                    ui.horizontal(|ui| {
+                        if crate::theme::tool_button(ui, tr.inspector_rotate_group, false, p.cyan).clicked() {
+                            self.rotate_selected(90.0);
+                        }
+                        if crate::theme::tool_button(ui, tr.inspector_delete_group, false, p.red).clicked() {
+                            self.delete_selected();
+                        }
+                    });
+                    ui.separator();
                 }
-                if crate::theme::tool_button(ui, tr.inspector_delete_group, false, p.red).clicked() {
-                    self.delete_selected();
-                }
-            });
-            ui.separator();
-        }
 
         if let Some(g_snap) = selected_gate_info {
             let mut rotate_to: Option<f32> = None;
@@ -1624,7 +1625,7 @@ impl LogicCraftApp {
                         )
                         .changed()
                     {
-                        self.sim.cpu.clock_hz = hz;
+                        self.sim.cpu.set_clock_hz(hz);
                         updated_lparam = Some(("CLOCK_HZ", hz.to_string()));
                     }
                 }
@@ -1836,7 +1837,7 @@ impl LogicCraftApp {
                             .strong()
                             .color(p.cyan),
                     )
-                    .default_open(true)
+                    .default_open(false)
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_source("inspector_pinout_scroll")
@@ -1977,11 +1978,6 @@ impl LogicCraftApp {
                     );
                     ui.text_edit_singleline(&mut w.label);
                 });
-                ui.label(
-                    RichText::new(tr.inspector_wire_hint)
-                        .font(FontId::new(9.5, FontFamily::Monospace))
-                        .color(p.text_muted),
-                );
                 ui.horizontal(|ui| {
                     if crate::theme::tool_button(ui, tr.inspector_wire_reset, false, p.orange).clicked() {
                         reset_route = true;
@@ -2003,12 +1999,7 @@ impl LogicCraftApp {
             if delete_wire {
                 self.delete_selected();
             }
-        } else {
-            ui.label(
-                RichText::new(tr.inspector_tip)
-                    .font(FontId::new(10.0, FontFamily::Monospace))
-                    .color(p.text_muted),
-            );
         }
+            });
     }
 }
